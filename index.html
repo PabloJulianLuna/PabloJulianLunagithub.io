@@ -296,8 +296,29 @@ nav.solid {
 .pb-btn:hover { color: var(--gold); }
 .pb-btn.big { font-size: 1.3rem; color: var(--text); }
 .pb-prog { flex: 1; display: flex; align-items: center; gap: 0.8rem; }
-.pb-track { flex: 1; height: 2px; background: rgba(255,255,255,0.08); cursor: pointer; position: relative; }
-.pb-fill { height: 100%; background: linear-gradient(to right, var(--gold), var(--gold2)); width: 0%; transition: width 0.4s linear; }
+.pb-track {
+  flex: 1; height: 24px; position: relative;
+  display: flex; align-items: center;
+}
+.pb-track-inner {
+  position: relative; width: 100%; height: 3px; background: rgba(255,255,255,0.1);
+  pointer-events: none;
+}
+.pb-fill { height: 100%; background: linear-gradient(to right, var(--gold), var(--gold2)); width: 0%; pointer-events: none; }
+.pb-thumb {
+  position: absolute; top: 50%; left: 0%;
+  width: 10px; height: 10px; border-radius: 50%;
+  background: var(--gold2); transform: translate(-50%,-50%) scale(0);
+  transition: transform 0.2s ease; pointer-events: none;
+}
+.pb-track:hover .pb-thumb,
+.pb-track.dragging .pb-thumb { transform: translate(-50%,-50%) scale(1); }
+.pb-range {
+  position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+  margin: 0; padding: 0; opacity: 0; cursor: pointer; z-index: 2;
+  -webkit-appearance: none; appearance: none; background: transparent;
+  touch-action: none;
+}
 .pb-time { font-family: 'Cinzel', serif; font-size: 0.65rem; color: var(--muted); min-width: 32px; }
 .wave-anim { display: flex; align-items: center; gap: 2px; height: 18px; }
 .wave-anim b { display: block; width: 2px; background: var(--gold); border-radius: 1px; animation: wv 0.8s ease infinite; }
@@ -468,6 +489,36 @@ footer {
   #hero { padding: 0 1.2rem 3rem; }
   .v-line { left: 1.2rem; }
 }
+
+/* ─── GRANO + DESENFOQUE ORGÁNICO ─── */
+:root {
+  --grain-opacity: 0.10;   /* intensidad del grano (0 = sin grano) */
+  --soft-blur: 0.5px;      /* desenfoque de títulos y nombre (0 = nítido) */
+}
+body::after {
+  content: ''; position: fixed; inset: -50%; z-index: 9990;
+  pointer-events: none; opacity: var(--grain-opacity);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 1.2 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 240px 240px;
+  mix-blend-mode: overlay;
+  animation: grainShift 0.9s steps(6) infinite;
+}
+@keyframes grainShift {
+  0%   { transform: translate(0,0); }
+  17%  { transform: translate(-3%,2%); }
+  33%  { transform: translate(2%,-3%); }
+  50%  { transform: translate(-2%,-1%); }
+  67%  { transform: translate(3%,3%); }
+  83%  { transform: translate(-1%,2%); }
+  100% { transform: translate(0,0); }
+}
+.logo, .hero-h1, .hero-tagline, .sec-title, .sec-label, .sec-num,
+.about-quote, .svc-title, .t-title {
+  filter: blur(var(--soft-blur));
+  text-shadow: 0 0 14px rgba(255,255,255,0.10);
+}
+.hero-h1 span { text-shadow: 0 0 22px rgba(192,57,43,0.35); }
+@media (prefers-reduced-motion: reduce) { body::after { animation: none; } }
 </style>
 </head>
 <body>
@@ -639,7 +690,13 @@ footer {
   </div>
   <div class="pb-prog">
     <span class="pb-time" id="pbCur">0:00</span>
-    <div class="pb-track" id="pbTrack" onclick="seek(event)"><div class="pb-fill" id="pbFill"></div></div>
+    <div class="pb-track" id="pbTrack">
+      <div class="pb-track-inner">
+        <div class="pb-fill" id="pbFill"></div>
+        <div class="pb-thumb" id="pbThumb"></div>
+      </div>
+      <input type="range" class="pb-range" id="pbRange" min="0" max="1000" value="0" step="1" aria-label="Posición de la canción">
+    </div>
     <span class="pb-time" id="pbEnd">0:00</span>
   </div>
 </div>
@@ -790,21 +847,41 @@ function togPlay(){
 }
 function nextT(){ if(tracks.length) playT((cur+1)%tracks.length); }
 function prevT(){ if(tracks.length) playT((cur-1+tracks.length)%tracks.length); }
-function seek(e){
-  if(!audio.duration) return;
-  const r=document.getElementById('pbTrack').getBoundingClientRect();
-  audio.currentTime=((e.clientX-r.left)/r.width)*audio.duration;
+// ── Barra de progreso: click + arrastre (input range nativo) ──
+const pbTrack = document.getElementById('pbTrack');
+const pbThumb = document.getElementById('pbThumb');
+const pbRange = document.getElementById('pbRange');
+let dragging = false;
+
+function paintBar(pct) {
+  pbFill.style.width = (pct * 100) + '%';
+  pbThumb.style.left = (pct * 100) + '%';
 }
+pbRange.addEventListener('pointerdown', () => { dragging = true; pbTrack.classList.add('dragging'); });
+pbRange.addEventListener('input', () => {
+  dragging = true;
+  const pct = pbRange.value / 1000;
+  paintBar(pct);
+  if (audio.duration) pbCur.textContent = fmtTime(pct * audio.duration);
+});
+pbRange.addEventListener('change', () => {
+  if (audio.duration) audio.currentTime = (pbRange.value / 1000) * audio.duration;
+  dragging = false;
+  pbTrack.classList.remove('dragging');
+});
 function fmtTime(s){
   if(!s||isNaN(s)) return '0:00';
   return Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
 }
 audio.addEventListener('timeupdate',()=>{
-  if(!audio.duration) return;
-  pbFill.style.width=(audio.currentTime/audio.duration*100)+'%';
+  if(!audio.duration || dragging) return;
+  const pct = audio.currentTime / audio.duration;
+  paintBar(pct);
+  pbRange.value = pct * 1000;
   pbCur.textContent=fmtTime(audio.currentTime);
 });
 audio.addEventListener('loadedmetadata',()=>{ pbEnd.textContent=fmtTime(audio.duration); });
+audio.addEventListener('loadstart',()=>{ paintBar(0); pbRange.value = 0; pbCur.textContent='0:00'; });
 audio.addEventListener('ended', nextT);
 </script>
 </body>
